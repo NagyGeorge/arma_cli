@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import argparse, sys, re, pathlib, json
+import argparse, sys, re, pathlib, json, codecs
 
 URL_ID_RE = re.compile(
     r'https?://steamcommunity\.com/(?:sharedfiles|workshop)/filedetails/\?id=(\d+)',
@@ -12,6 +12,26 @@ DATA_ID_RES = [
 ]
 # Fallback: any "...id=1234567890" in the file (kept last to avoid false positives)
 LOOSE_ID_RE = re.compile(r'[\?&]id=(\d{6,12})')
+
+def read_html_text(path: pathlib.Path) -> str:
+    data = path.read_bytes()
+    # BOM sniff
+    if data.startswith(codecs.BOM_UTF8):
+        return data.decode("utf-8", errors="ignore")
+    if data.startswith(codecs.BOM_UTF16_LE) or data.startswith(codecs.BOM_UTF16_BE):
+        # Let Python detect endianness
+        try:
+            return data.decode("utf-16")
+        except UnicodeDecodeError:
+            return data.decode("utf-16", errors="ignore")
+    # Try utf-8 first, then utf-16, then latin-1 as a last resort
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        try:
+            return data.decode("utf-16")
+        except UnicodeDecodeError:
+            return data.decode("latin-1", errors="ignore")
 
 def extract_ids(html_text: str) -> list[str]:
     ids = set()
@@ -72,14 +92,12 @@ def main():
         if not path.exists():
             print(f"Error: {path} not found.", file=sys.stderr)
             sys.exit(1)
-        html_text = path.read_text(encoding="utf-8", errors="ignore")
+        html_text = read_html_text(path)
 
+    # Extract
     ids = extract_ids(html_text)
 
-    if not args.no_unique:
-        # Already unique by first-seen order from extract_ids
-        pass
-    else:
+    if args.no_unique:
         # Re-scan without uniqueness
         ids = URL_ID_RE.findall(html_text)
         for rx in DATA_ID_RES:
@@ -89,42 +107,25 @@ def main():
     if args.sort:
         ids = sorted(ids, key=lambda x: int(x))
 
-    # Emit
-    if args.format == "text":
-        out = "\n".join(ids) + ("\n" if ids else "")
-    elif args.format == "csv":
-        out = ",".join(ids) + ("\n" if ids else "")
-    else:  # json
-        out = json.dumps(ids, indent=2) + "\n"
-
-    if args.out:
-        pathlib.Path(args.out).write_text(out, encoding="utf-8")
-    else:
-        sys.stdout.write(out)
-
-    # Return nonzero if nothing found (useful for scripting)
-    if not ids:
-        sys.exit(2)
-
-    # Emit
+# Emit exactly once
     if args.format == "text":
         out = "\n".join(ids)
-        if ids:
-            out += f"\n\nTotal mods: {len(ids)}\n"
-        else:
-            out += "\n(No mods found)\n"
+        out += f"\n\nTotal mods: {len(ids)}\n" if ids else "\n(No mods found)\n"
     elif args.format == "csv":
         out = ",".join(ids)
         out += f"\n\nTotal mods: {len(ids)}\n"
-    else:  # json
-        out = json.dumps(ids, indent=2)
-        out += f"\n\nTotal mods: {len(ids)}\n"
+    else:  # json (pure)
+        payload = {"mods": ids, "count": len(ids)}
+        out = json.dumps(payload, indent=2) + "\n"
 
     if args.out:
         pathlib.Path(args.out).write_text(out, encoding="utf-8")
     else:
         sys.stdout.write(out)
 
+    # Nonzero exit when nothing found (useful in scripts)
+    if not ids:
+        sys.exit(2)
 
 if __name__ == "__main__":
     main()
